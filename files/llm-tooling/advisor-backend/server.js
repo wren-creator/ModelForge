@@ -138,15 +138,18 @@ function scoreProfile(profile, weights, snapshot, modelCfg) {
   };
 }
 
+function paramCountFromModel(modelName) {
+  if (typeof modelName !== "string") return 8;
+  const moe = modelName.match(/(\d+)x(\d+(?:\.\d+)?)b/i);
+  if (moe) return parseInt(moe[1], 10) * parseFloat(moe[2]);
+  const plain = modelName.match(/(\d+(?:\.\d+)?)b/i);
+  if (plain) return parseFloat(plain[1]);
+  return 8;
+}
+
 function estimateVramNeeded(modelCfg) {
   // Rough VRAM estimate based on model name and quantization
-  const paramMap = {
-    "llama3.2:3b": 3, "llama3.1:8b": 8, "llama3.1:70b": 70,
-    "mistral:7b": 7, "mixtral:8x7b": 56, "gemma2:9b": 9,
-    "gemma2:27b": 27, "qwen2.5:7b": 7, "qwen2.5:72b": 72,
-    "deepseek-r1:8b": 8, "deepseek-r1:70b": 70, "phi4:14b": 14,
-  };
-  const params = paramMap[modelCfg.model] ?? 8;
+  const params = paramCountFromModel(modelCfg?.model);
   const bytesPerParam = {
     none: 4, fp8: 1, awq: 0.5, gptq: 0.5,
     bitsandbytes: 1, "bitsandbytes-nf4": 0.5,

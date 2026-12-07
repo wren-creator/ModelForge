@@ -5,15 +5,11 @@ const FONTS = `@import url('https://fonts.googleapis.com/css2?family=JetBrains+M
 const MODELS = [
   { label: "llama3.2:3b", value: "llama3.2:3b", family: "llama" },
   { label: "llama3.1:8b", value: "llama3.1:8b", family: "llama" },
-  { label: "llama3.1:70b", value: "llama3.1:70b", family: "llama" },
   { label: "mistral:7b", value: "mistral:7b", family: "mistral" },
-  { label: "mixtral:8x7b", value: "mixtral:8x7b", family: "mistral" },
   { label: "gemma2:9b", value: "gemma2:9b", family: "gemma" },
-  { label: "gemma2:27b", value: "gemma2:27b", family: "gemma" },
   { label: "qwen2.5:7b", value: "qwen2.5:7b", family: "qwen" },
-  { label: "qwen2.5:72b", value: "qwen2.5:72b", family: "qwen" },
+  { label: "qwen2.5:14b", value: "qwen2.5:14b", family: "qwen" },
   { label: "deepseek-r1:8b", value: "deepseek-r1:8b", family: "deepseek" },
-  { label: "deepseek-r1:70b", value: "deepseek-r1:70b", family: "deepseek" },
   { label: "phi4:14b", value: "phi4:14b", family: "phi" },
   { label: "Custom / HuggingFace", value: "custom", family: "custom" },
 ];
