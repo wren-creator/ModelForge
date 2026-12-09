@@ -74,8 +74,8 @@ services:
     volumes:
       - ./inference-backend:/app
     environment:
-      - BACKEND=ollama                                    # or: vllm
-      - BACKEND_URL=http://host.docker.internal:11434     # your on-prem host
+      - BACKEND=llamacpp                                  # or: ollama, vllm
+      - BACKEND_URL=http://host.docker.internal:8080      # com.britley.llamacpp.chat
     command: >
       sh -c "[ -f package.json ] && npm install && node server.js || echo 'Inference backend not wired yet — advisor will use mock data'"
     restart: unless-stopped
