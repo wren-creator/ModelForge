@@ -33,7 +33,7 @@ Five services that wire together automatically:
 | **Inference Monitor** | `3001` | Live observability dashboard — latency, throughput, resource usage |
 | **Infra Advisor** | `3002` | Hardware recommendation engine with weighted scoring |
 | **Advisor Backend** | `9001` | Central REST API — aggregates configs, snapshots, and scores profiles |
-| **Inference Backend** | `9000` | Ollama / vLLM adapter — polls your on-prem instance and feeds live metrics upstream |
+| **Inference Backend** | `9000` | Ollama / vLLM / llama.cpp adapter — polls your on-prem instance and feeds live metrics upstream |
 
 ```
 ┌────────────────┐    POST /api/modelforge/config    ┌──────────────────────┐
@@ -265,15 +265,22 @@ All `/api/*` requests are proxied to `advisor-backend:9001` via nginx in Docker,
 
 ### Inference Backend — `./inference-backend`
 
-A lightweight Node.js adapter that polls your on-prem Ollama or vLLM instance every 5 seconds and exposes `GET /api/snapshot` in the shape the Advisor Backend expects.
+A lightweight Node.js adapter that polls your on-prem Ollama, vLLM, or llama.cpp instance every 5 seconds and exposes `GET /api/snapshot` in the shape the Advisor Backend expects.
 
 #### Environment variables
 
 | Variable | Default | Description |
 |---|---|---|
-| `BACKEND` | `ollama` | Which backend to poll — `ollama` or `vllm` |
-| `BACKEND_URL` | `http://localhost:11434` (Ollama) / `http://localhost:8000` (vLLM) | URL of your running inference instance |
+| `BACKEND` | `ollama` | Which backend to poll — `ollama`, `vllm`, or `llamacpp` |
+| `BACKEND_URL` | `http://localhost:11434` (Ollama) / `http://localhost:8000` (vLLM) / `http://localhost:8080` (llama.cpp) | URL of your running inference instance |
 | `PORT` | `9000` | Listening port |
+
+A `llama-server` process only ever loads the one model it was started
+with (unlike Ollama/vLLM, there's no multi-model daemon to ask "what's
+currently loaded"), so one `inference-backend` instance watches exactly
+one `llama-server`. Run a second `inference-backend` container on a
+different port, pointed at a different `BACKEND_URL`, if you're running
+more than one `llama-server` and want to watch both.
 
 #### How Ollama is polled
 
@@ -286,11 +293,30 @@ A lightweight Node.js adapter that polls your on-prem Ollama or vLLM instance ev
 - `GET /metrics` — Prometheus text format: GPU cache usage, queue depth, generation throughput
 - `POST /v1/completions` — minimal single-token probe for real latency
 
+#### How llama.cpp is polled
+
+- `GET /props` — model path and configured context size
+- `GET /slots` — per-slot decode state (tokens currently decoded)
+- `POST /v1/chat/completions` — minimal single-token probe; its `timings`
+  block reports `predicted_per_second` directly, no `eval_count` math
+  needed the way Ollama's probe requires
+
+That probe occupies one of `llama-server`'s processing slots for its
+duration. If it's running with the default single slot (`--parallel 1`),
+a probe landing at the same moment as a real request adds latency to
+that request, not just to the probe. Start `llama-server` with
+`--parallel 2` or more if something's watching it with this adapter
+at the same time real traffic hits it.
+
+llama-server's HTTP API has no VRAM or CPU reporting at all, unlike
+Ollama's `/api/ps` — `resources.vram_mb`/`cpu_percent`/etc. always come
+back `null` under this backend. That's a real capability gap, not a bug.
+
 #### Fallback behaviour
 
 The stack stays healthy whether or not your on-prem instance is reachable:
 
-**Level 1 — `inference-backend` (port 9000):** if the probe to Ollama/vLLM fails, the error is caught silently and the poll retries every 5 seconds. `/api/snapshot` returns `503` until the first successful poll.
+**Level 1 — `inference-backend` (port 9000):** if the probe to your backend fails, the error is caught silently and the poll retries every 5 seconds. `/api/snapshot` returns `503` until the first successful poll.
 
 **Level 2 — `advisor-backend` (port 9001):** if it receives a `503` or network error from `inference-backend`, it falls back to jittered mock data automatically and keeps retrying.
 
@@ -325,8 +351,8 @@ Add the `environment` block to the `inference-backend` service in `docker-compos
     volumes:
       - ./inference-backend:/app
     environment:
-      - BACKEND=ollama                                    # or: vllm
-      - BACKEND_URL=http://host.docker.internal:11434     # your on-prem host
+      - BACKEND=llamacpp                                  # or: ollama, vllm
+      - BACKEND_URL=http://host.docker.internal:8080      # your on-prem host
     command: sh -c "npm install && node server.js"
     restart: unless-stopped
 ```
@@ -355,7 +381,7 @@ node server.js        # starts on :9001
 ```bash
 cd inference-backend
 npm install
-BACKEND=ollama BACKEND_URL=http://localhost:11434 node server.js   # starts on :9000
+BACKEND=llamacpp BACKEND_URL=http://localhost:8080 node server.js   # starts on :9000
 ```
 
 ### Any frontend (ModelForge / Inference Monitor / Infra Advisor)
@@ -579,7 +605,7 @@ llm-tooling/
 │   ├── package.json
 │   └── Dockerfile
 │
-└── inference-backend/          ← Ollama / vLLM → /api/snapshot adapter
+└── inference-backend/          ← Ollama / vLLM / llama.cpp → /api/snapshot adapter
     ├── server.js               ← Polls your on-prem instance, exposes GET /api/snapshot
     └── package.json
 ```

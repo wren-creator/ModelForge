@@ -14,11 +14,16 @@ app.use(cors());
 app.use(express.json());
 
 // ── Config ────────────────────────────────────────────────────────────────────
-// Set BACKEND=ollama or BACKEND=vllm (default: ollama)
-// Set BACKEND_URL to point at your running instance
+// Set BACKEND=ollama, BACKEND=vllm, or BACKEND=llamacpp (default: ollama)
+// Set BACKEND_URL to point at your running instance. A llama.cpp llama-server
+// process only ever loads one model, so point BACKEND_URL at a specific
+// instance's port — run one inference-backend per llama-server if you're
+// watching more than one.
 const BACKEND     = (process.env.BACKEND || "ollama").toLowerCase();
 const BACKEND_URL = process.env.BACKEND_URL || (
-  BACKEND === "vllm" ? "http://localhost:8000" : "http://localhost:11434"
+  BACKEND === "vllm" ? "http://localhost:8000" :
+  BACKEND === "llamacpp" ? "http://localhost:8080" :
+  "http://localhost:11434"
 );
 
 console.log(`✓ Inference adapter starting`);
@@ -303,12 +308,124 @@ async function fetchVLLM() {
   };
 }
 
+// ── llama.cpp adapter ─────────────────────────────────────────────────────────
+// llama.cpp (llama-server) endpoints used:
+//   GET  /props              → model path, context size, chat template
+//   GET  /slots               → per-slot state (ctx used, is_processing)
+//   POST /v1/chat/completions → latency probe; its `timings` block gives
+//                               real tok/s for free, no eval_count math needed
+// Unlike Ollama/vLLM, one process = one model, and there's no VRAM/CPU
+// reporting in the HTTP API at all — those fields stay null, same as the
+// fields vLLM doesn't expose either.
+async function fetchLlamaCpp() {
+  const t0 = now();
+  let probeError   = false;
+  let probeLatency = 0;
+  let model        = "unknown";
+  let ctx_limit    = 0;
+  let ctx_used     = 0;
+  let tokens_per_sec = 0;
+  let is_sleeping  = false;
+
+  // 1. Server props → model path + configured context size
+  try {
+    const propsRes  = await fetch(`${BACKEND_URL}/props`, { timeout: 4000 });
+    const propsData = await propsRes.json();
+    if (propsData?.model_path) {
+      model = propsData.model_path.split("/").pop();
+    }
+    ctx_limit   = propsData?.default_generation_settings?.n_ctx ?? 0;
+    is_sleeping = propsData?.is_sleeping ?? false;
+  } catch {
+    // props endpoint not critical — continue
+  }
+
+  // 2. Slot state → tokens currently decoded in the active slot
+  try {
+    const slotsRes  = await fetch(`${BACKEND_URL}/slots`, { timeout: 3000 });
+    const slotsData = await slotsRes.json();
+    const slot = slotsData?.[0];
+    if (slot) {
+      ctx_used = slot.next_token?.n_decoded ?? 0;
+      if (!ctx_limit) ctx_limit = slot.n_ctx ?? 0;
+    }
+  } catch {
+    // slots endpoint optional — continue
+  }
+
+  // 3. Probe with a tiny chat completion to measure real latency + tok/s
+  try {
+    const probeStart = now();
+    const compRes = await fetch(`${BACKEND_URL}/v1/chat/completions`, {
+      method:  "POST",
+      headers: { "Content-Type": "application/json" },
+      body:    JSON.stringify({
+        messages:   [{ role: "user", content: "Hi" }],
+        max_tokens: 1,
+        temperature: 0,
+      }),
+      timeout: 8000,
+    });
+    probeLatency = now() - probeStart;
+
+    if (!compRes.ok) {
+      probeError = true;
+    } else {
+      const comp = await compRes.json();
+      // llama.cpp reports this directly — no eval_count/eval_duration math
+      tokens_per_sec = Math.round(comp?.timings?.predicted_per_second ?? 0);
+      if (comp?.model) model = comp.model.split("/").pop();
+    }
+  } catch {
+    probeError   = true;
+    probeLatency = now() - t0;
+  }
+
+  requestLog.push({ ts: now(), latency_ms: probeLatency, error: probeError });
+
+  const inference = deriveInferenceStats();
+
+  return {
+    timestamp: now(),
+    backend:   "llamacpp",
+    model,
+    inference: {
+      ...inference,
+      tokens_per_sec,
+    },
+    resources: {
+      cpu_percent:  null,          // not exposed by llama.cpp's HTTP API
+      gpu_percent:  null,          // not exposed natively
+      mem_mb:       null,
+      mem_limit_mb: null,
+      vram_mb:      null,          // no VRAM reporting — use Activity Monitor/asitop
+      vram_limit_mb: null,
+    },
+    stability: {
+      error_rate:   inference.errors_perc,
+      timeout_rate: 0,
+      uptime_sec:   uptimeSec,
+    },
+    health: {
+      status: probeError ? "degraded" : (is_sleeping ? "idle" : "healthy"),
+      checks: {
+        inference: !probeError,
+      },
+    },
+    operability: {
+      ctx_used,
+      ctx_limit,
+      last_model: model,
+    },
+  };
+}
+
 // ── Poll loop ─────────────────────────────────────────────────────────────────
 async function poll() {
   try {
-    latestSnapshot = BACKEND === "vllm"
-      ? await fetchVLLM()
-      : await fetchOllama();
+    latestSnapshot = BACKEND === "vllm"     ? await fetchVLLM()
+                    : BACKEND === "llamacpp" ? await fetchLlamaCpp()
+                    : await fetchOllama();
   } catch (err) {
     console.error(`[poll] ${BACKEND} fetch failed:`, err.message);
   }
